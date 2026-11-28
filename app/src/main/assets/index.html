@@ -162,7 +162,7 @@
       </div>
       <p class="hint">Atau tempel kode JSON di bawah ini:</p>
       <textarea id="loadDataInput" class="modal-textarea" placeholder="Tempel kode di sini..."></textarea>
-      <p class="hint">Atau tulis alur bertingkat. Beri spasi di depan baris untuk membuat anak:</p>
+      <p class="hint">Atau tulis alur bertingkat (spasi di depan untuk anak), atau tempel alur berkotak [ ] dengan panah:</p>
       <textarea id="outlineInput" class="modal-textarea" placeholder="Mulai&#10;  Kumpulkan data&#10;    Cek kelengkapan&#10;  Analisis&#10;Selesai"></textarea>
       <div class="modal-actions-col">
         <button class="btn btn-success" onclick="buildFromOutline()">Buat diagram dari teks</button>
@@ -759,16 +759,85 @@
       return { nodes: outNodes, edges: outEdges };
     }
 
+    // Format berkotak: [ Kotak ] , ├──► cabang, └──► cabang, ──► catatan
+    function parseFlow(text) {
+      const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l !== "");
+      const roots = [];
+      let mainNode = null;
+      const mk = label => ({ label: label, children: [] });
+      const attach = node => {
+        if (mainNode) mainNode.children.push(node);
+        else roots.push(node);
+      };
+
+      lines.forEach(line => {
+        const branch = line.match(/^[├└]──►\s*(.*)$/);
+        if (branch) {
+          if (branch[1]) attach(mk(branch[1]));
+          return;
+        }
+        if (line.indexOf("[") !== -1) {
+          const parts = line.split("──►");
+          const m = parts[0].match(/\[(.*?)\]\s*(.*)/);
+          if (!m) return;
+          const label = (m[1] + (m[2] ? " " + m[2] : "")).trim();
+          const node = mk(label);
+          attach(node);
+          mainNode = node;
+          if (parts.length > 1 && parts[1].trim()) node.children.push(mk(parts[1].trim()));
+          return;
+        }
+        if (line.indexOf("──►") !== -1) {
+          const side = line.split("──►")[1].trim();
+          if (side) attach(mk(side));
+        }
+      });
+      return roots;
+    }
+
+    // Mengubah pohon menjadi kotak dan garis dengan posisi
+    function graphFromRoots(roots) {
+      let leaf = 0;
+      function place(n, depth) {
+        n.depth = depth;
+        n.y = depth * 140;
+        if (n.children.length === 0) {
+          n.x = leaf * 190;
+          leaf++;
+        } else {
+          n.children.forEach(c => place(c, depth + 1));
+          n.x = (n.children[0].x + n.children[n.children.length - 1].x) / 2;
+        }
+      }
+      roots.forEach(r => place(r, 0));
+
+      const outNodes = [];
+      const outEdges = [];
+      function walk(n, parentId) {
+        n.id = newId();
+        outNodes.push({ id: n.id, label: n.label, shape: n.depth === 0 ? "circle" : "box", x: n.x, y: n.y });
+        if (parentId) outEdges.push({ from: parentId, to: n.id });
+        n.children.forEach(c => walk(c, n.id));
+      }
+      roots.forEach(r => walk(r, null));
+      return { nodes: outNodes, edges: outEdges };
+    }
+
     function buildFromOutline() {
       const text = document.getElementById("outlineInput").value;
-      const parsed = parseOutline(text);
-      if (!parsed) {
+      if (text.trim() === "") {
         toast("Teks masih kosong");
         return;
       }
-      applyDiagram({ title: "Diagram dari teks", nodes: parsed.nodes, edges: parsed.edges });
+      const roots = text.indexOf("[") !== -1 ? parseFlow(text) : null;
+      const graph = roots ? graphFromRoots(roots) : parseOutline(text);
+      if (!graph || graph.nodes.length === 0) {
+        toast("Format teks tidak dikenali");
+        return;
+      }
+      applyDiagram({ title: "Diagram dari teks", nodes: graph.nodes, edges: graph.edges });
       closeModals();
-      toast("Diagram dibuat: " + parsed.nodes.length + " node");
+      toast("Diagram dibuat: " + graph.nodes.length + " node");
     }
 
     // ---------- Buka dari file HP / teks ----------

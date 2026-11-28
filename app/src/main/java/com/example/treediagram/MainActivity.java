@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -40,19 +41,21 @@ public class MainActivity extends Activity {
         webView = new WebView(this);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);   // dibutuhkan untuk autosave (localStorage)
-
-        // Agar alert() dan confirm() di index.html tampil
+        settings.setDomStorageEnabled(true);
         webView.setWebChromeClient(new WebChromeClient());
-
-        // Jembatan: JavaScript memanggil Android.saveDiagram(...) dan Android.pickFile()
         webView.addJavascriptInterface(new AndroidBridge(), "Android");
-
         webView.loadUrl("file:///android_asset/index.html");
         setContentView(webView);
     }
 
-    // Dipanggil setelah pengguna memilih file dari penyimpanan
+    // Tombol Kembali: biarkan JavaScript menutup menu/popup dulu
+    @Override
+    public void onBackPressed() {
+        webView.evaluateJavascript("(window.handleBack ? window.handleBack() : false)", value -> {
+            if (!"true".equals(value)) finish();
+        });
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -93,6 +96,36 @@ public class MainActivity extends Activity {
         return clean.isEmpty() ? "diagram" : clean;
     }
 
+    // Menyimpan bytes ke folder Download (Android 10+) atau folder aplikasi (Android 7-9)
+    private String saveToDevice(byte[] bytes, String name, String mime) throws Exception {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+            values.put(MediaStore.Downloads.MIME_TYPE, mime);
+            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+
+            Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) throw new Exception("tidak bisa membuat file");
+            try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                out.write(bytes);
+            }
+            return "Tersimpan di Download: " + name;
+        } else {
+            File dir = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
+            if (dir == null) dir = getFilesDir();
+            if (!dir.exists()) dir.mkdirs();
+            File file = new File(dir, name);
+            try (OutputStream out = new FileOutputStream(file)) {
+                out.write(bytes);
+            }
+            return "Tersimpan: " + file.getAbsolutePath();
+        }
+    }
+
+    private static String timeStamp() {
+        return new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+    }
+
     public class AndroidBridge {
 
         @JavascriptInterface
@@ -108,35 +141,24 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void saveDiagram(String json, String title) {
-            String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
-            String name = safeName(title) + "-" + stamp + ".json";
-            byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-
+            String name = safeName(title) + "-" + timeStamp() + ".json";
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    ContentValues values = new ContentValues();
-                    values.put(MediaStore.Downloads.DISPLAY_NAME, name);
-                    values.put(MediaStore.Downloads.MIME_TYPE, "application/json");
-                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
-
-                    Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                    if (uri == null) throw new Exception("tidak bisa membuat file");
-                    try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-                        out.write(bytes);
-                    }
-                    showToast("Tersimpan di Download: " + name);
-                } else {
-                    File dir = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
-                    if (dir == null) dir = getFilesDir();
-                    if (!dir.exists()) dir.mkdirs();
-                    File file = new File(dir, name);
-                    try (OutputStream out = new FileOutputStream(file)) {
-                        out.write(bytes);
-                    }
-                    showToast("Tersimpan: " + file.getAbsolutePath());
-                }
+                String msg = saveToDevice(json.getBytes(StandardCharsets.UTF_8), name, "application/json");
+                showToast(msg);
             } catch (Exception e) {
                 showToast("Gagal menyimpan: " + e.getMessage());
+            }
+        }
+
+        @JavascriptInterface
+        public void savePng(String base64, String title) {
+            String name = safeName(title) + "-" + timeStamp() + ".png";
+            try {
+                byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                String msg = saveToDevice(bytes, name, "image/png");
+                showToast(msg);
+            } catch (Exception e) {
+                showToast("Gagal menyimpan gambar: " + e.getMessage());
             }
         }
     }

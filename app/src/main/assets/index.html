@@ -64,6 +64,9 @@
     .note-card-meta { font-size: 11px; color: #888; margin-top: 3px; }
     .note-title { background: #141414; border: none; border-bottom: 1px solid #333; color: #fff; font-size: 18px; padding: 14px 16px; outline: none; }
     .note-body { flex: 1; background: #141414; border: none; color: #e0e0e0; font-size: 15px; line-height: 1.6; padding: 14px 16px; resize: none; outline: none; }
+    .swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+    .swatch { height: 46px; border-radius: 8px; border: 2px solid #444; cursor: pointer; color: #fff; font-size: 12px; }
+    .swatch-default { background: #2a2a2a; }
   </style>
 </head>
 <body>
@@ -87,6 +90,7 @@
       <button class="btn btn-sm" onclick="addNode('circle')">+ Bulat</button>
       <button class="btn btn-sm" onclick="addNode('box')">+ Kotak</button>
       <button class="btn btn-sm btn-danger" onclick="deleteSelected()">Hapus</button>
+      <button class="btn btn-sm" onclick="openColorModal()">Warna</button>
       <span id="status"></span>
     </div>
     <div id="network"></div>
@@ -99,6 +103,8 @@
     <div class="drawer-head">Menu</div>
     <button class="drawer-item active" id="menuDiagram" onclick="showView('diagram')">Diagram</button>
     <button class="drawer-item" id="menuNotes" onclick="showView('notes')">Catatan</button>
+    <button class="drawer-item" onclick="exportBackup()">Backup semua data</button>
+    <button class="drawer-item" onclick="closeDrawer(); pickFile();">Pulihkan dari backup</button>
   </nav>
 
   <!-- TAMPILAN CATATAN -->
@@ -130,6 +136,7 @@
       <div class="modal-actions-col">
         <button class="btn btn-primary" onclick="saveToList()">Simpan ke daftar aplikasi</button>
         <button class="btn btn-success" onclick="saveToDevice()">Simpan ke HP (file)</button>
+        <button class="btn" onclick="exportPng()">Ekspor gambar (PNG)</button>
         <button class="btn" onclick="closeModals()">Tutup</button>
       </div>
     </div>
@@ -164,6 +171,25 @@
         <button class="btn" onclick="loadFromText()">Muat dari teks</button>
         <button class="btn" onclick="closeModals()">Batal</button>
       </div>
+    </div>
+  </div>
+
+  <!-- MODAL WARNA -->
+  <div class="modal-overlay" id="colorModal">
+    <div class="modal-card">
+      <h4>Warna</h4>
+      <p class="hint">Berlaku untuk kotak atau garis yang sedang dipilih:</p>
+      <div class="swatches">
+        <button class="swatch" style="background:#2563eb" onclick="applyColor('#2563eb')">Biru</button>
+        <button class="swatch" style="background:#16a34a" onclick="applyColor('#16a34a')">Hijau</button>
+        <button class="swatch" style="background:#dc2626" onclick="applyColor('#dc2626')">Merah</button>
+        <button class="swatch" style="background:#d97706" onclick="applyColor('#d97706')">Oranye</button>
+        <button class="swatch" style="background:#7c3aed" onclick="applyColor('#7c3aed')">Ungu</button>
+        <button class="swatch" style="background:#0d9488" onclick="applyColor('#0d9488')">Teal</button>
+        <button class="swatch" style="background:#db2777" onclick="applyColor('#db2777')">Pink</button>
+        <button class="swatch swatch-default" onclick="applyColor(null)">Asli</button>
+      </div>
+      <div class="modal-actions-col"><button class="btn" onclick="closeModals()">Tutup</button></div>
     </div>
   </div>
 
@@ -581,6 +607,110 @@
       toast("Catatan dihapus");
     }
 
+    // ---------- Backup & pulihkan ----------
+    const BACKUP_KEYS = ["treeDiagram.current", "treeDiagram.list", "notes.list"];
+
+    function exportBackup() {
+      const data = {};
+      BACKUP_KEYS.forEach(k => {
+        const v = localStorage.getItem(k);
+        if (v !== null) data[k] = v;
+      });
+      const payload = { app: "treediagram-backup", version: 1, created: new Date().toISOString(), data: data };
+      if (window.Android && Android.saveDiagram) {
+        Android.saveDiagram(JSON.stringify(payload, null, 2), "backup-treediagram");
+        closeDrawer();
+      } else {
+        toast("Backup hanya tersedia di aplikasi Android");
+      }
+    }
+
+    function restoreBackup(d) {
+      BACKUP_KEYS.forEach(k => {
+        if (d.data[k] !== undefined) localStorage.setItem(k, d.data[k]);
+      });
+      closeModals();
+      showView("diagram");
+      loadInitial();
+      toast("Data berhasil dipulihkan");
+    }
+
+    // ---------- Ekspor PNG ----------
+    function exportPng() {
+      if (!window.Android || !Android.savePng) {
+        toast("Ekspor gambar hanya tersedia di aplikasi Android");
+        return;
+      }
+      network.fit({ animation: false });
+      setTimeout(() => {
+        try {
+          const src = network.canvas.frame.canvas;
+          const out = document.createElement("canvas");
+          out.width = src.width;
+          out.height = src.height;
+          const ctx = out.getContext("2d");
+          ctx.fillStyle = "#181818";
+          ctx.fillRect(0, 0, out.width, out.height);
+          ctx.drawImage(src, 0, 0);
+          const base64 = out.toDataURL("image/png").split(",")[1];
+          Android.savePng(base64, currentTitle);
+          closeModals();
+        } catch (e) {
+          toast("Gagal membuat gambar");
+        }
+      }, 150);
+    }
+
+    // ---------- Warna ----------
+    function openColorModal() {
+      if (network.getSelectedNodes().length === 0 && network.getSelectedEdges().length === 0) {
+        toast("Pilih kotak atau garis dulu");
+        return;
+      }
+      document.getElementById("colorModal").style.display = "flex";
+    }
+
+    function applyColor(c) {
+      const selN = network.getSelectedNodes();
+      const selE = network.getSelectedEdges();
+      selN.forEach(id => {
+        nodes.update({
+          id: id,
+          color: c
+            ? { background: c, border: c, highlight: { background: c, border: "#ffffff" } }
+            : { background: "#2a2a2a", border: "#555555", highlight: { background: "#3d3d3d", border: "#888888" } }
+        });
+      });
+      selE.forEach(id => {
+        edges.update({
+          id: id,
+          color: c ? { color: c, highlight: c } : { color: "#444444", highlight: "#888888" }
+        });
+      });
+      closeModals();
+    }
+
+    // ---------- Tombol Kembali di HP ----------
+    window.handleBack = function () {
+      if (document.getElementById("drawer").classList.contains("open")) {
+        closeDrawer();
+        return true;
+      }
+      const overlays = document.querySelectorAll(".modal-overlay");
+      for (const m of overlays) {
+        if (m.style.display === "flex") { closeModals(); return true; }
+      }
+      if (document.getElementById("notesView").style.display !== "none") {
+        if (document.getElementById("noteEditor").style.display !== "none") {
+          backToNotes();
+        } else {
+          showView("diagram");
+        }
+        return true;
+      }
+      return false;
+    };
+
     // ---------- Impor teks bertingkat ----------
     function parseOutline(text) {
       const lines = text.split(/\r?\n/)
@@ -659,6 +789,7 @@
     window.onFileLoaded = function (text) {
       try {
         const d = JSON.parse(text);
+        if (d.app === "treediagram-backup" && d.data) { restoreBackup(d); return; }
         if (!Array.isArray(d.nodes) || !Array.isArray(d.edges)) throw new Error("format");
         applyDiagram({ title: d.title || "Diagram dari file", nodes: d.nodes, edges: d.edges });
         closeModals();

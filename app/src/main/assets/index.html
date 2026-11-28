@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Tree Diagram Builder</title>
-  <script type="text/javascript" src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+  <script type="text/javascript" src="vis-network.min.js"></script>
   <style>
     * { box-sizing: border-box; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
     body { margin: 0; padding: 0; display: flex; flex-direction: column; height: 100vh; background: #121212; color: #e0e0e0; overflow: hidden; }
@@ -103,6 +103,11 @@
       </div>
       <p class="hint">Atau tempel kode JSON di bawah ini:</p>
       <textarea id="loadDataInput" class="modal-textarea" placeholder="Tempel kode di sini..."></textarea>
+      <p class="hint">Atau tulis alur bertingkat. Beri spasi di depan baris untuk membuat anak:</p>
+      <textarea id="outlineInput" class="modal-textarea" placeholder="Mulai&#10;  Kumpulkan data&#10;    Cek kelengkapan&#10;  Analisis&#10;Selesai"></textarea>
+      <div class="modal-actions-col">
+        <button class="btn btn-success" onclick="buildFromOutline()">Buat diagram dari teks</button>
+      </div>
       <div class="modal-actions-col">
         <button class="btn" onclick="loadFromText()">Muat dari teks</button>
         <button class="btn" onclick="closeModals()">Batal</button>
@@ -229,6 +234,7 @@
       edges.clear();
       nodes.add((d.nodes || []).map((n, i) => (n.x === undefined ? Object.assign({}, n, { x: (i % 4) * 180 - 270, y: Math.floor(i / 4) * 130 }) : n)));
       edges.add(d.edges || []);
+      network.fit({ animation: false });
       refreshTitle();
       autosave();
     }
@@ -382,6 +388,66 @@
       } else {
         toast("Simpan ke HP hanya tersedia di aplikasi Android");
       }
+    }
+
+    // ---------- Impor teks bertingkat ----------
+    function parseOutline(text) {
+      const lines = text.split(/\r?\n/)
+        .map(l => l.replace(/\t/g, "  "))
+        .filter(l => l.trim() !== "");
+      if (lines.length === 0) return null;
+
+      const roots = [];
+      const stack = [];
+      lines.forEach(line => {
+        const ind = line.match(/^ */)[0].length;
+        const node = { label: line.trim(), children: [] };
+        while (stack.length && stack[stack.length - 1].ind >= ind) stack.pop();
+        if (stack.length) stack[stack.length - 1].node.children.push(node);
+        else roots.push(node);
+        stack.push({ ind: ind, node: node });
+      });
+
+      // Susun posisi: anak berjejer, induk di tengah anak-anaknya
+      let leaf = 0;
+      function place(n, depth) {
+        n.depth = depth;
+        n.y = depth * 140;
+        if (n.children.length === 0) {
+          n.x = leaf * 190;
+          leaf++;
+        } else {
+          n.children.forEach(c => place(c, depth + 1));
+          const first = n.children[0].x;
+          const last = n.children[n.children.length - 1].x;
+          n.x = (first + last) / 2;
+        }
+      }
+      roots.forEach(r => place(r, 0));
+
+      const outNodes = [];
+      const outEdges = [];
+      function walk(n, parentId) {
+        n.id = newId();
+        outNodes.push({ id: n.id, label: n.label, shape: n.depth === 0 ? "circle" : "box", x: n.x, y: n.y });
+        if (parentId) outEdges.push({ from: parentId, to: n.id });
+        n.children.forEach(c => walk(c, n.id));
+      }
+      roots.forEach(r => walk(r, null));
+
+      return { nodes: outNodes, edges: outEdges };
+    }
+
+    function buildFromOutline() {
+      const text = document.getElementById("outlineInput").value;
+      const parsed = parseOutline(text);
+      if (!parsed) {
+        toast("Teks masih kosong");
+        return;
+      }
+      applyDiagram({ title: "Diagram dari teks", nodes: parsed.nodes, edges: parsed.edges });
+      closeModals();
+      toast("Diagram dibuat: " + parsed.nodes.length + " node");
     }
 
     // ---------- Buka dari file HP / teks ----------

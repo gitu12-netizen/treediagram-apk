@@ -22,6 +22,9 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Unduh vis-network untuk mode offline
+        run: curl -fsSL -o app/src/main/assets/vis-network.min.js https://unpkg.com/vis-network@9.1.2/standalone/umd/vis-network.min.js
+
       - name: Build debug APK
         run: gradle assembleDebug
 

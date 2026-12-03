@@ -23,6 +23,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -69,13 +71,7 @@ public class MainActivity extends Activity {
         Uri uri = data.getData();
         try (InputStream in = getContentResolver().openInputStream(uri)) {
             if (in == null) throw new Exception("tidak bisa dibuka");
-            ByteArrayOutputStream buf = new ByteArrayOutputStream();
-            byte[] chunk = new byte[8192];
-            int n;
-            while ((n = in.read(chunk)) != -1) {
-                buf.write(chunk, 0, n);
-            }
-            String text = new String(buf.toByteArray(), StandardCharsets.UTF_8);
+            String text = readAll(in);
             callJs("onFileLoaded", JSONObject.quote(text));
         } catch (Exception e) {
             callJs("onFileError", JSONObject.quote("Gagal membaca file"));
@@ -85,6 +81,23 @@ public class MainActivity extends Activity {
     // quotedArg harus sudah berupa string JavaScript yang di-quote
     private void callJs(final String fn, final String quotedArg) {
         runOnUiThread(() -> webView.evaluateJavascript("window." + fn + "(" + quotedArg + ")", null));
+    }
+
+    // Mengirim jawaban AI ke JavaScript: window.onAiReply(ok, text)
+    private void callAi(final boolean ok, final String text) {
+        runOnUiThread(() -> webView.evaluateJavascript(
+                "window.onAiReply(" + ok + "," + JSONObject.quote(text) + ")", null));
+    }
+
+    private static String readAll(InputStream is) throws Exception {
+        if (is == null) return "";
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        byte[] chunk = new byte[8192];
+        int n;
+        while ((n = is.read(chunk)) != -1) {
+            buf.write(chunk, 0, n);
+        }
+        return new String(buf.toByteArray(), StandardCharsets.UTF_8);
     }
 
     private void showToast(final String message) {
@@ -160,6 +173,54 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 showToast("Gagal menyimpan gambar: " + e.getMessage());
             }
+        }
+
+        // Kirim percakapan ke Ollama (/api/chat) atau API online (format OpenAI)
+        @JavascriptInterface
+        public void aiChat(final String payload) {
+            new Thread(() -> {
+                boolean online = false;
+                try {
+                    JSONObject p = new JSONObject(payload);
+                    online = "openai".equals(p.optString("provider", "ollama"));
+                    String base = p.getString("url").trim().replaceAll("/+$", "");
+                    String endpoint = online ? base + "/chat/completions" : base + "/api/chat";
+
+                    JSONObject body = new JSONObject();
+                    body.put("model", p.getString("model"));
+                    body.put("messages", p.getJSONArray("messages"));
+                    body.put("stream", false);
+
+                    HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
+                    conn.setRequestMethod("POST");
+                    conn.setRequestProperty("Content-Type", "application/json");
+                    if (online) {
+                        conn.setRequestProperty("Authorization", "Bearer " + p.getString("key"));
+                    }
+                    conn.setDoOutput(true);
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(300000);
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                    }
+
+                    int code = conn.getResponseCode();
+                    InputStream is = (code >= 400) ? conn.getErrorStream() : conn.getInputStream();
+                    String resp = readAll(is);
+                    if (code == 401 || code == 403) throw new Exception("API key salah atau tidak punya akses");
+                    if (code == 429) throw new Exception("batas pemakaian tercapai, coba lagi nanti");
+                    if (code >= 400) throw new Exception("HTTP " + code + " " + resp);
+
+                    JSONObject j = new JSONObject(resp);
+                    String answer = online
+                            ? j.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                            : j.getJSONObject("message").getString("content");
+                    callAi(true, answer.trim());
+                } catch (Exception e) {
+                    String hint = online ? "" : " Pastikan Ollama berjalan di Termux (ollama serve).";
+                    callAi(false, "Gagal terhubung ke AI. " + e.getMessage() + "." + hint);
+                }
+            }).start();
         }
     }
 }
